@@ -23,7 +23,7 @@ The custom clone path mirrors a customer pattern:
 - `git clone --filter=tree:0 -b "$CIRCLE_BRANCH" "$CIRCLE_REPOSITORY_URL"`
 - `git checkout "$CIRCLE_SHA1"`
 
-Each job also runs lightweight GitHub connectivity checks after clone/checkout.
+Each job runs **network path checks** before clone/checkout (traceroute, HTTPS timing, SSH port 22 probe) and uploads `~/diagnostics` as artifacts. Diagnostics are adapted from [nanophate-cci/macOS-checkout](https://github.com/nanophate-cci/macOS-checkout).
 
 ## Pipelines
 

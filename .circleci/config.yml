@@ -1,38 +1,83 @@
 version: 2.1
 
-# Repro for checkout vs custom git clone across executor types.
-# Related: https://status.circleci.com/incidents/gvysjmkf4ct9
+# Repro: built-in checkout vs custom git clone across executor types.
+# Network diagnostics adapted from https://github.com/nanophate-cci/macOS-checkout
+# Related incident: https://status.circleci.com/incidents/gvysjmkf4ct9
 
 commands:
-  verify_repo_and_network:
-    description: Confirm checkout/clone succeeded and GitHub is reachable
+  network_path_checks:
+    description: Traceroute and GitHub reachability checks (diagnostic only, never fails the job)
     steps:
       - run:
-          name: Verify repo + GitHub connectivity
+          name: Network path checks
+          when: always
           command: |
-            set -euo pipefail
-            echo "=== executor context ==="
-            echo "CIRCLE_JOB=${CIRCLE_JOB}"
-            echo "CIRCLE_NODE_INDEX=${CIRCLE_NODE_INDEX:-0}"
-            uname -a || true
-            echo
-            echo "=== repo ==="
-            if [ ! -d .git ] && [ -d "${HOME}/${CIRCLE_PROJECT_REPONAME}/.git" ]; then
-              cd "${HOME}/${CIRCLE_PROJECT_REPONAME}"
-            fi
-            if [ -d .git ]; then
-              pwd
-              git rev-parse HEAD
-              git remote -v
-              git log -1 --oneline
+            mkdir -p ~/diagnostics
+            echo "=== Network Path Analysis ===" | tee ~/diagnostics/network_path_analysis.txt
+            echo "Job: ${CIRCLE_JOB}" | tee -a ~/diagnostics/network_path_analysis.txt
+            echo "Resource class: ${CIRCLE_JOB:-unknown}" | tee -a ~/diagnostics/network_path_analysis.txt
+            uname -a | tee -a ~/diagnostics/network_path_analysis.txt
+
+            MY_IP=$(curl -s --max-time 10 ifconfig.me || curl -s --max-time 10 icanhazip.com || echo "IP lookup failed")
+            echo "Instance IP: ${MY_IP}" | tee -a ~/diagnostics/network_path_analysis.txt
+
+            echo -e "\n=== Traceroute to GitHub ===" | tee -a ~/diagnostics/network_path_analysis.txt
+            if command -v traceroute >/dev/null 2>&1; then
+              traceroute -n -m 15 github.com 2>&1 | tee ~/diagnostics/traceroute_raw.txt || true
+            elif command -v tracepath >/dev/null 2>&1; then
+              tracepath -n -m 15 github.com 2>&1 | tee ~/diagnostics/traceroute_raw.txt || true
             else
-              echo "ERROR: .git not found in $(pwd) or ${HOME}/${CIRCLE_PROJECT_REPONAME}"
-              exit 1
+              echo "traceroute/tracepath not available" | tee ~/diagnostics/traceroute_raw.txt
             fi
-            echo
-            echo "=== network checks ==="
-            curl -fsS --max-time 15 -o /dev/null -w "github.com https: %{http_code}\n" https://github.com || echo "github.com https: FAILED"
-            ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -T git@github.com 2>&1 | head -5 || true
+
+            if [ -f ~/diagnostics/traceroute_raw.txt ]; then
+              echo -e "\n=== Route Analysis Summary ===" | tee -a ~/diagnostics/network_path_analysis.txt
+              if grep -q "62\.115\." ~/diagnostics/traceroute_raw.txt 2>/dev/null; then
+                echo "EUROPEAN ROUTING DETECTED: Telia backbone (62.115.x.x)" | tee -a ~/diagnostics/network_path_analysis.txt
+              fi
+              if grep -q "213\.248\." ~/diagnostics/traceroute_raw.txt 2>/dev/null; then
+                echo "EUROPEAN ROUTING DETECTED: EU transit network (213.248.x.x)" | tee -a ~/diagnostics/network_path_analysis.txt
+              fi
+            fi
+
+            echo -e "\n=== HTTPS timing to GitHub ===" | tee ~/diagnostics/speed_test.txt
+            curl -o /dev/null -w "DNS: %{time_namelookup}s  Connect: %{time_connect}s  TLS: %{time_appconnect}s  Total: %{time_total}s\n" \
+              --max-time 30 https://github.com 2>&1 | tee -a ~/diagnostics/speed_test.txt || \
+              echo "HTTPS to github.com FAILED" | tee -a ~/diagnostics/speed_test.txt
+
+            echo -e "\n=== SSH port 22 probe ===" | tee ~/diagnostics/ssh_probe.txt
+            if command -v nc >/dev/null 2>&1; then
+              nc -z -w 5 github.com 22 2>&1 | tee -a ~/diagnostics/ssh_probe.txt && \
+                echo "port 22 reachable" | tee -a ~/diagnostics/ssh_probe.txt || \
+                echo "port 22 NOT reachable" | tee -a ~/diagnostics/ssh_probe.txt
+            else
+              timeout 5 bash -c 'echo > /dev/tcp/github.com/22' 2>/dev/null && \
+                echo "port 22 reachable" | tee ~/diagnostics/ssh_probe.txt || \
+                echo "port 22 NOT reachable" | tee ~/diagnostics/ssh_probe.txt
+            fi
+
+            exit 0
+
+  record_clone_duration:
+    description: Write clone/checkout duration to diagnostics
+    steps:
+      - run:
+          name: Record clone duration
+          when: always
+          command: |
+            if [ -f ~/diagnostics/clone_start.txt ]; then
+              START=$(cat ~/diagnostics/clone_start.txt)
+              END=$(date +%s)
+              echo "Clone/checkout duration: $((END - START)) seconds" | tee ~/diagnostics/clone_duration.txt
+            fi
+            exit 0
+
+  store_network_diagnostics:
+    description: Upload diagnostic artifacts
+    steps:
+      - store_artifacts:
+          path: ~/diagnostics
+          destination: network-diagnostics
 
   git_clone_like_customer:
     description: Custom git clone pattern (no built-in checkout step)
@@ -61,49 +106,81 @@ commands:
             git clone --filter=tree:0 -b "${CIRCLE_BRANCH}" "${CIRCLE_REPOSITORY_URL}"
             cd "${CIRCLE_PROJECT_REPONAME}"
             git checkout "${CIRCLE_SHA1}"
-      - verify_repo_and_network
 
 jobs:
   docker-checkout:
     docker:
       - image: cimg/base:current
     steps:
+      - network_path_checks
+      - run:
+          name: Start clone timer
+          command: date +%s > ~/diagnostics/clone_start.txt
       - checkout
-      - verify_repo_and_network
+      - record_clone_duration
+      - store_network_diagnostics
 
   docker-git-clone:
     docker:
       - image: cimg/base:current
     steps:
+      - network_path_checks
+      - run:
+          name: Start clone timer
+          command: date +%s > ~/diagnostics/clone_start.txt
       - git_clone_like_customer
+      - record_clone_duration
+      - store_network_diagnostics
 
   machine-checkout:
     machine:
       image: ubuntu-2204:current
     steps:
+      - network_path_checks
+      - run:
+          name: Start clone timer
+          command: date +%s > ~/diagnostics/clone_start.txt
       - checkout
-      - verify_repo_and_network
+      - record_clone_duration
+      - store_network_diagnostics
 
   machine-git-clone:
     machine:
       image: ubuntu-2204:current
     steps:
+      - network_path_checks
+      - run:
+          name: Start clone timer
+          command: date +%s > ~/diagnostics/clone_start.txt
       - git_clone_like_customer
+      - record_clone_duration
+      - store_network_diagnostics
 
   macos-checkout:
     macos:
       xcode: "16.4.0"
     resource_class: m4pro.medium
     steps:
+      - network_path_checks
+      - run:
+          name: Start clone timer
+          command: date +%s > ~/diagnostics/clone_start.txt
       - checkout
-      - verify_repo_and_network
+      - record_clone_duration
+      - store_network_diagnostics
 
   macos-git-clone:
     macos:
       xcode: "16.4.0"
     resource_class: m4pro.medium
     steps:
+      - network_path_checks
+      - run:
+          name: Start clone timer
+          command: date +%s > ~/diagnostics/clone_start.txt
       - git_clone_like_customer
+      - record_clone_duration
+      - store_network_diagnostics
 
 workflows:
   checkout-vs-git-clone:
