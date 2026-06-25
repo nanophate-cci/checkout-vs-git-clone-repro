@@ -17,13 +17,16 @@ commands:
             uname -a || true
             echo
             echo "=== repo ==="
+            if [ ! -d .git ] && [ -d "${HOME}/${CIRCLE_PROJECT_REPONAME}/.git" ]; then
+              cd "${HOME}/${CIRCLE_PROJECT_REPONAME}"
+            fi
             if [ -d .git ]; then
               pwd
               git rev-parse HEAD
               git remote -v
               git log -1 --oneline
             else
-              echo "ERROR: .git not found in $(pwd)"
+              echo "ERROR: .git not found in $(pwd) or ${HOME}/${CIRCLE_PROJECT_REPONAME}"
               exit 1
             fi
             echo
