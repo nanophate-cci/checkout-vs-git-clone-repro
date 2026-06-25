@@ -12,8 +12,8 @@ Use this to compare behavior during incidents like [Mac network routing issues](
 | `docker-git-clone` | Docker (`cimg/base`) | custom `git clone` |
 | `machine-checkout` | Machine (`ubuntu-2204:current`) | `- checkout` |
 | `machine-git-clone` | Machine (`ubuntu-2204:current`) | custom `git clone` |
-| `macos-checkout` | macOS (`macos.m1.medium.gen1`) | `- checkout` |
-| `macos-git-clone` | macOS (`macos.m1.medium.gen1`) | custom `git clone` |
+| `macos-checkout` | macOS (`m4pro.medium`, Xcode 16.4.0) | `- checkout` |
+| `macos-git-clone` | macOS (`m4pro.medium`, Xcode 16.4.0) | custom `git clone` |
 
 All six jobs run in parallel in one workflow so failures are easy to diff in the CircleCI UI.
 
